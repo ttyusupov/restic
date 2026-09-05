@@ -11,6 +11,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/restic/chunker"
+	"github.com/restic/restic/internal/crypto"
 	"github.com/restic/restic/internal/data"
 	"github.com/restic/restic/internal/debug"
 	"github.com/restic/restic/internal/errors"
@@ -126,6 +128,13 @@ type Archiver struct {
 	// be saved. Enabling it may result in much metadata, so it's off by
 	// default.
 	WithAtime bool
+
+	// EstimateSize configures the archiver to not read the content of regular
+	// files. Instead, the file size reported by stat() is used to estimate how
+	// much data the backup would add to the repository. The nodes created this
+	// way do not reference any content, thus this must only be used for a
+	// dry-run backup.
+	EstimateSize bool
 
 	// Flags controlling change detection. See doc/040_backup.rst for details.
 	ChangeIgnoreFlags uint
@@ -553,6 +562,27 @@ func (arch *Archiver) save(ctx context.Context, snPath, target string, previous 
 			}
 		}
 
+		if arch.EstimateSize {
+			// the file content is never read, only estimate how much data it
+			// would add to the repository
+			debug.Log("%v estimating size instead of reading the file", target)
+			node, err := arch.nodeFromFileInfo(snPath, target, meta, false)
+			if err != nil {
+				return futureNode{}, false, err
+			}
+
+			stats := estimateItemStats(node.Size)
+			arch.CompleteBlob(node.Size)
+			arch.trackItem(snPath, previous, node, stats, time.Since(start))
+
+			fn = newFutureNodeWithResult(futureNodeResult{
+				snPath: snPath,
+				target: target,
+				node:   node,
+			})
+			return fn, false, nil
+		}
+
 		// reopen file and do an fstat() on the open file to check it is still
 		// a file (and has not been exchanged for e.g. a symlink)
 		err := meta.MakeReadable()
@@ -626,6 +656,30 @@ func (arch *Archiver) save(ctx context.Context, snPath, target string, previous 
 	debug.Log("return after %.3f", time.Since(start).Seconds())
 
 	return fn, false, nil
+}
+
+// estimatedChunkSize is a rough approximation of the average size of a chunk
+// created by the content-defined chunker: chunks are at least chunker.MinSize
+// bytes long and the chunker aims for one cut point per megabyte after that.
+const estimatedChunkSize = chunker.MinSize + 1024*1024
+
+// estimateItemStats returns the statistics for a regular file of the given
+// size, assuming that none of its content is stored in the repository yet and
+// that data blobs are not compressed. As the file is not read, deduplication
+// cannot be taken into account, thus the returned values are an upper bound.
+func estimateItemStats(size uint64) ItemStats {
+	if size == 0 {
+		// an empty file consists of zero blobs
+		return ItemStats{}
+	}
+
+	blobs := (size + estimatedChunkSize - 1) / estimatedChunkSize
+	return ItemStats{
+		DataBlobs: int(blobs),
+		DataSize:  size,
+		// the blobs are not compressed, so only the encryption overhead is added
+		DataSizeInRepo: size + blobs*crypto.Extension,
+	}
 }
 
 // fileChanged tries to detect whether a file's content has changed compared

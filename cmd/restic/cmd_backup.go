@@ -107,6 +107,7 @@ type BackupOptions struct {
 	IgnoreCtime       bool
 	UseFsSnapshot     bool
 	DryRun            bool
+	EstimateSize      bool
 	ReadConcurrency   uint
 	NoScan            bool
 	SkipIfUnchanged   bool
@@ -146,6 +147,7 @@ func (opts *BackupOptions) AddFlags(f *pflag.FlagSet) {
 	f.BoolVar(&opts.IgnoreInode, "ignore-inode", false, "ignore inode number and ctime changes when checking for modified files")
 	f.BoolVar(&opts.IgnoreCtime, "ignore-ctime", false, "ignore ctime changes when checking for modified files")
 	f.BoolVarP(&opts.DryRun, "dry-run", "n", false, "do not upload or write any data, just show what would be done")
+	f.BoolVar(&opts.EstimateSize, "estimate-size", false, "do not read the content of files, but estimate the amount of new data from the file sizes reported by the filesystem (requires --dry-run and disabled compression)")
 	f.BoolVar(&opts.NoScan, "no-scan", false, "do not run scanner to estimate size of backup")
 	if runtime.GOOS == "windows" {
 		f.BoolVar(&opts.UseFsSnapshot, "use-fs-snapshot", false, "use filesystem snapshot where possible (currently only Windows VSS)")
@@ -316,6 +318,15 @@ func (opts BackupOptions) Check(gopts global.Options, args []string) error {
 
 		if len(args) > 0 && !opts.StdinCommand {
 			return errors.Fatal("--stdin was specified and files/dirs were listed as arguments")
+		}
+	}
+
+	if opts.EstimateSize {
+		if !opts.DryRun {
+			return errors.Fatal("--estimate-size can only be used together with --dry-run")
+		}
+		if opts.Stdin || opts.StdinCommand {
+			return errors.Fatal("--estimate-size and --stdin cannot be used together")
 		}
 	}
 
@@ -537,6 +548,12 @@ func runBackup(ctx context.Context, opts BackupOptions, gopts global.Options, te
 	}
 	defer unlock()
 
+	// without reading the file content, there is no way to tell how well the
+	// data would compress, so only allow the estimate if compression is off
+	if opts.EstimateSize && repo.Config().Version > 1 && gopts.Compression != repository.CompressionOff {
+		return errors.Fatal("--estimate-size requires that compression is disabled, please add --compression off")
+	}
+
 	progressReporter := backup.NewProgress(printer,
 		ui.CalculateProgressInterval(!gopts.Quiet, gopts.JSON, term.CanUpdateStatus()))
 	defer progressReporter.Done()
@@ -649,6 +666,7 @@ func runBackup(ctx context.Context, opts BackupOptions, gopts global.Options, te
 	arch.SelectByName = selectByNameFilter
 	arch.Select = selectFilter
 	arch.WithAtime = opts.WithAtime
+	arch.EstimateSize = opts.EstimateSize
 
 	arch.Error = func(item string, err error) error {
 		success = false

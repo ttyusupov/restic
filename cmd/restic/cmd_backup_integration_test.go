@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/restic/restic/internal/errors"
 	"github.com/restic/restic/internal/fs"
 	"github.com/restic/restic/internal/global"
+	"github.com/restic/restic/internal/repository"
 	"github.com/restic/restic/internal/restic"
 	rtest "github.com/restic/restic/internal/test"
 )
@@ -255,6 +257,34 @@ func TestDryRunBackup(t *testing.T) {
 	rtest.Equals(t, packIDs, dataIDsAfter)
 	indexIDsAfter = testRunList(t, env.gopts, "index")
 	rtest.Equals(t, indexIDs, indexIDsAfter)
+}
+
+func TestEstimateSizeBackup(t *testing.T) {
+	env, cleanup := withTestEnvironment(t)
+	defer cleanup()
+
+	testSetupBackupData(t, env)
+
+	// compression must be disabled, otherwise the size cannot be estimated
+	env.gopts.Compression = repository.CompressionOff
+	estimateOpts := BackupOptions{DryRun: true, EstimateSize: true}
+
+	// the estimate must not modify the repository
+	testRunBackup(t, filepath.Dir(env.testdata), []string{"testdata"}, estimateOpts, env.gopts)
+	testListSnapshots(t, env.gopts, 0)
+	rtest.Equals(t, 0, len(testRunList(t, env.gopts, "packs")))
+	rtest.Equals(t, 0, len(testRunList(t, env.gopts, "index")))
+
+	// --estimate-size requires --dry-run
+	err := testRunBackupAssumeFailure(t, filepath.Dir(env.testdata), []string{"testdata"},
+		BackupOptions{EstimateSize: true}, env.gopts)
+	rtest.Assert(t, strings.Contains(err.Error(), "--dry-run"), "unexpected error %v", err)
+
+	// ... and disabled compression
+	compressGopts := env.gopts
+	compressGopts.Compression = repository.CompressionAuto
+	err = testRunBackupAssumeFailure(t, filepath.Dir(env.testdata), []string{"testdata"}, estimateOpts, compressGopts)
+	rtest.Assert(t, strings.Contains(err.Error(), "compression"), "unexpected error %v", err)
 }
 
 func TestBackupNonExistingFile(t *testing.T) {

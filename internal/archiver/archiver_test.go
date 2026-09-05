@@ -19,6 +19,7 @@ import (
 	"github.com/restic/restic/internal/backend"
 	"github.com/restic/restic/internal/backend/mem"
 	"github.com/restic/restic/internal/checker"
+	"github.com/restic/restic/internal/crypto"
 	"github.com/restic/restic/internal/data"
 	"github.com/restic/restic/internal/errors"
 	"github.com/restic/restic/internal/feature"
@@ -1234,6 +1235,77 @@ func TestArchiverSaveTree(t *testing.T) {
 			rtest.Equals(t, test.stat.Dirs, stat.Dirs)
 		})
 	}
+}
+
+func TestEstimateItemStats(t *testing.T) {
+	// an empty file consists of zero blobs
+	rtest.Equals(t, ItemStats{}, estimateItemStats(0))
+
+	// a small file is a single blob
+	rtest.Equals(t, ItemStats{
+		DataBlobs:      1,
+		DataSize:       23,
+		DataSizeInRepo: 23 + crypto.Extension,
+	}, estimateItemStats(23))
+
+	// a file of exactly one chunk is still a single blob
+	rtest.Equals(t, ItemStats{
+		DataBlobs:      1,
+		DataSize:       estimatedChunkSize,
+		DataSizeInRepo: estimatedChunkSize + crypto.Extension,
+	}, estimateItemStats(estimatedChunkSize))
+
+	// larger files are split into multiple blobs
+	rtest.Equals(t, ItemStats{
+		DataBlobs:      3,
+		DataSize:       2*estimatedChunkSize + 1,
+		DataSizeInRepo: 2*estimatedChunkSize + 1 + 3*crypto.Extension,
+	}, estimateItemStats(2*estimatedChunkSize+1))
+}
+
+func TestArchiverSnapshotEstimateSize(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	const largeSize = 5*1024*1024 + 5000
+
+	src := TestDir{
+		"empty": TestFile{Content: ""},
+		"large": TestFile{Content: string(rtest.Random(23, largeSize))},
+		"small": TestFile{Content: "foobar"},
+	}
+
+	tempdir, repo := prepareTempdirRepoSrc(t, src)
+
+	back := rtest.Chdir(t, tempdir)
+	defer back()
+
+	arch := New(repo, fs.Track{FS: fs.Local{}}, Options{})
+	arch.EstimateSize = true
+
+	sn, _, summary, err := arch.Snapshot(ctx, []string{"."}, SnapshotOptions{Time: time.Now()})
+	rtest.OK(t, err)
+
+	const wantSize = uint64(largeSize + len("foobar"))
+	rtest.Equals(t, uint(3), summary.Files.New)
+	rtest.Equals(t, wantSize, summary.ProcessedBytes)
+	rtest.Equals(t, wantSize, summary.ItemStats.DataSize)
+	rtest.Assert(t, summary.ItemStats.DataBlobs > 0, "expected a non-zero blob estimate")
+
+	// the file sizes must be recorded, but no content was read
+	tree, err := data.LoadTree(ctx, repo, *sn.Tree)
+	rtest.OK(t, err)
+
+	wantSizes := map[string]uint64{"empty": 0, "large": largeSize, "small": uint64(len("foobar"))}
+	found := make(map[string]uint64)
+	for item := range tree {
+		rtest.OK(t, item.Error)
+		node := item.Node
+		rtest.Equals(t, data.NodeTypeFile, node.Type)
+		rtest.Assert(t, node.Content == nil, "node %v unexpectedly has content %v", node.Name, node.Content)
+		found[node.Name] = node.Size
+	}
+	rtest.Equals(t, wantSizes, found)
 }
 
 func TestArchiverSnapshot(t *testing.T) {

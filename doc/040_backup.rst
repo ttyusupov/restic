@@ -336,6 +336,30 @@ Combined with ``--verbose``, you can see a list of changes:
     modified  /archive.tar.gz, saved in 0.140s (25.542 MiB added)
     Would be added to the repository: 25.551 MiB
 
+A dry run still reads every file whose metadata indicates that it changed, which
+can take a long time for large or slow sources. To get a quick estimate instead,
+add ``--estimate-size``:
+
+.. code-block:: console
+
+    $ restic -r /srv/restic-repo backup ~/work --dry-run --estimate-size --compression off
+
+In this mode restic only calls ``stat()`` on each file and assumes that its whole
+content would be added to the repository. Note the limitations of this estimate:
+
+-  It is an upper bound: deduplication is not taken into account, as that would
+   require reading and chunking the file content. Files that did not change since
+   the parent snapshot are still detected using their metadata and reported as
+   unmodified.
+-  It requires compression to be disabled with ``--compression off`` (or a
+   repository of format version 1), as the compression ratio of a file is unknown
+   without reading it.
+-  The number of data blobs reported by ``--verbose`` is derived from the average
+   chunk size and is therefore only approximate.
+
+Since the estimated files have no content, this option can only be used together
+with ``--dry-run``, and it cannot be combined with ``--stdin``.
+
 .. _backup-excluding-files:
 
 Excluding files

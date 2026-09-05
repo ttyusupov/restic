@@ -28,6 +28,10 @@ Exit status is 12 if the password is incorrect.
 	do not upload or write any data, just show what would be done
 
 .PP
+\fB--estimate-size\fP[=false]
+	do not read the content of files, but estimate the amount of new data from the file sizes reported by the filesystem (requires --dry-run and disabled compression)
+
+.PP
 \fB-e\fP, \fB--exclude\fP=[]
 	exclude a \fBpattern\fR (can be specified multiple times)
 
